@@ -1,0 +1,42 @@
+[Unit]
+Description=Pine battery fuel-gauge algorithm using the original phone firmware
+After=local-fs.target systemd-udevd.service
+BindsTo=dev-qg.device dev-qg_battery.device
+After=dev-qg.device dev-qg_battery.device
+ConditionPathExists=/dev/qg
+ConditionPathExists=/dev/qg_battery
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+RootDirectory=/opt/pine/qg
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+BindReadOnlyPaths=/sys
+BindPaths=/dev/qg /dev/qg_battery /dev/kmsg
+BindPaths=/sys/power/wake_lock /sys/power/wake_unlock
+BindPaths=/var/lib/pine/qg/persist:/mnt/vendor/persist
+DevicePolicy=closed
+DeviceAllow=/dev/qg rw
+DeviceAllow=/dev/qg_battery rw
+DeviceAllow=/dev/kmsg w
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_NICE CAP_WAKE_ALARM CAP_BLOCK_SUSPEND
+NoNewPrivileges=yes
+MemoryMax=128M
+TasksMax=32
+ExecStart=/vendor/bin/hvdcp_opti
+ExecStopPost=/pinebin/busybox sh /pinebin/qg-wake-cleanup.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Initialize Pine WLAN using original firmware and calibration
+After=local-fs.target systemd-udevd.service
+Before=NetworkManager.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pine-wifi
+RemainAfterExit=yes
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

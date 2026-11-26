@@ -1,0 +1,15 @@
+__pycache__/
+*.img
+*.img.*
+*.deb
+*.zip
+*.tar
+*.tar.*
+*.dtb
+*.dtbo
+*.bin
+*.key
+*.pem
+.env*
+/build/
+/local/

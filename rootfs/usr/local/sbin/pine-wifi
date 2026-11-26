@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+# These are the backed-up firmware and original calibration from this phone.
+printf /usr/lib/firmware > /sys/module/firmware_class/parameters/path
+# Opening boots WCNSS. Writes are a binary calibration protocol, not a switch.
+: > /dev/wcnss_wlan
+printf sta > /sys/module/wlan/parameters/fwpath

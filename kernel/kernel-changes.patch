@@ -1,0 +1,373 @@
+diff --git a/drivers/power/supply/qcom/battery.c b/drivers/power/supply/qcom/battery.c
+index c42f6bbbf..9c3b607c6 100644
+--- a/drivers/power/supply/qcom/battery.c
++++ b/drivers/power/supply/qcom/battery.c
+@@ -2142,12 +2142,12 @@ void qcom_batt_deinit(void)
+ 	if (chip == NULL)
+ 		return;
+ 
++	power_supply_unreg_notifier(&chip->nb);
+ 	cancel_delayed_work_sync(&chip->status_change_work);
+ 	cancel_work_sync(&chip->pl_taper_work);
+ 	cancel_work_sync(&chip->pl_disable_forever_work);
+ 	cancel_delayed_work_sync(&chip->fcc_stepper_work);
+ 
+-	power_supply_unreg_notifier(&chip->nb);
+ 	destroy_votable(chip->pl_enable_votable_indirect);
+ 	destroy_votable(chip->pl_awake_votable);
+ 	destroy_votable(chip->pl_disable_votable);
+diff --git a/drivers/power/supply/qcom/qpnp-smb5.c b/drivers/power/supply/qcom/qpnp-smb5.c
+index 89acabb98..6a3f09878 100644
+--- a/drivers/power/supply/qcom/qpnp-smb5.c
++++ b/drivers/power/supply/qcom/qpnp-smb5.c
+@@ -2765,12 +2765,14 @@ static int xiaomi_sdm439_smb5_init_hw_jeita(struct smb_charger *chg)
+ 	if (rc < 0) {
+ 		dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_COLD_REG rc=%d\n",
+ 			__func__, rc);
++		return rc;
+ 	}
+ 
+ 	rc = smblib_write(chg, XIAOMI_SDM439_JEITA_FVCOMP_CFG_HOT_REG, XIAOMI_SDM439_HOT_FV_4100MV);
+ 	if (rc < 0) {
+ 		dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_HOT_REG rc=%d\n",
+ 			__func__, rc);
++		return rc;
+ 	}
+ 
+ 	if (xiaomi_sdm439_mach_get_family() == XIAOMI_SDM439_MACH_FAMILY_PINE) {
+@@ -2778,24 +2780,28 @@ static int xiaomi_sdm439_smb5_init_hw_jeita(struct smb_charger *chg)
+ 		if (rc < 0) {
+ 			dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_COLD_REG rc=%d\n",
+ 				__func__, rc);
++			return rc;
+ 		}
+ 
+ 		rc = smblib_write(chg, JEITA_CCCOMP_CFG_COLD_REG, XIAOMI_SDM439_COOL_ICL_1950MA);
+ 		if (rc < 0) {
+ 			dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_HOT_REG rc=%d\n",
+ 				__func__, rc);
++			return rc;
+ 		}
+ 	} else {
+ 		rc = smblib_write(chg, JEITA_CCCOMP_CFG_HOT_REG, XIAOMI_SDM439_HOT_ICL_OLIVE_2450MA);
+ 		if (rc < 0) {
+ 			dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_COLD_REG rc=%d\n",
+ 				__func__, rc);
++			return rc;
+ 		}
+ 
+ 		rc = smblib_write(chg, JEITA_CCCOMP_CFG_COLD_REG, XIAOMI_SDM439_COOL_ICL_OLIVE_2950MA);
+ 		if (rc < 0) {
+ 			dev_err(chg->dev, "%s:Couldn't configure XIAOMI_SDM439_JEITA_FVCOMP_CFG_HOT_REG rc=%d\n",
+ 				__func__, rc);
++			return rc;
+ 		}
+ 	}
+ 	return rc;
+@@ -3115,6 +3121,7 @@ static int smb5_init_hw(struct smb5 *chip)
+ 			if (rc < 0) {
+ 				dev_err(chg->dev, "smb5 init hw jeita fail rc=%d\n",
+ 						rc);
++				return rc;
+ 			}
+ 		}
+ #if IS_ENABLED(CONFIG_MACH_FAMILY_XIAOMI_OLIVE)
+diff --git a/drivers/power/supply/qcom/smb5-lib.c b/drivers/power/supply/qcom/smb5-lib.c
+index d22205e99..72cec97ce 100644
+--- a/drivers/power/supply/qcom/smb5-lib.c
++++ b/drivers/power/supply/qcom/smb5-lib.c
+@@ -8019,6 +8019,16 @@ static void jeita_update_work(struct work_struct *work)
+ 	u32 jeita_hard_thresholds[2];
+ 	u16 addr;
+ 	u8 buff[2];
++	bool hw_jeita = false;
++
++#if IS_ENABLED(CONFIG_MACH_XIAOMI_SDM439)
++	hw_jeita = xiaomi_sdm439_mach_get() &&
++		chg->xiaomi_sdm439_hw_jeita_enabled;
++#endif
++
++	/* Keep arbitration disabled when this profile lacks software parameters. */
++	chg->jeita_soft_fcc[0] = chg->jeita_soft_fcc[1] = -EINVAL;
++	chg->jeita_soft_fv[0] = chg->jeita_soft_fv[1] = -EINVAL;
+ 
+ 	batt_node = of_find_node_by_name(node, "qcom,battery-data");
+ 	if (!batt_node) {
+@@ -8026,8 +8036,8 @@ static void jeita_update_work(struct work_struct *work)
+ 		goto out;
+ 	}
+ 
+-	/* if BMS is not ready, defer the work */
+-	if (!chg->bms_psy)
++	/* Battery registration follows the Xiaomi compensation setup in init_hw. */
++	if (!chg->bms_psy || (hw_jeita && !chg->batt_psy))
+ 		return;
+ 
+ 	rc = smblib_get_prop_from_bms(chg,
+@@ -8052,6 +8062,11 @@ static void jeita_update_work(struct work_struct *work)
+ 
+ 	rc = of_property_read_u32_array(pnode, "qcom,jeita-hard-thresholds",
+ 				jeita_hard_thresholds, 2);
++	if (rc < 0 && hw_jeita) {
++		smblib_err(chg, "Missing hardware JEITA hard thresholds rc=%d\n",
++				rc);
++		goto out;
++	}
+ 	if (!rc) {
+ 		rc = smblib_update_jeita(chg, jeita_hard_thresholds,
+ 					JEITA_HARD);
+@@ -8073,6 +8088,16 @@ static void jeita_update_work(struct work_struct *work)
+ 			goto out;
+ 		}
+ 
++		/* Xiaomi supplies hardware compensation, not generic software votes. */
++		if (hw_jeita) {
++			rc = smblib_disable_hw_jeita(chg, false);
++			if (rc < 0)
++				goto out;
++			chg->jeita_configured = JEITA_CFG_COMPLETE;
++			dev_info(chg->dev, "Enabled profile hardware JEITA compensation\n");
++			return;
++		}
++
+ 		rc = of_property_read_u32_array(pnode,
+ 					"qcom,jeita-soft-hys-thresholds",
+ 					chg->jeita_soft_hys_thlds, 2);
+@@ -8082,6 +8107,11 @@ static void jeita_update_work(struct work_struct *work)
+ 			goto out;
+ 		}
+ 	} else {
++		if (hw_jeita) {
++			smblib_err(chg, "Missing hardware JEITA soft thresholds rc=%d\n",
++					rc);
++			goto out;
++		}
+ 		/* Populate the jeita-soft-thresholds */
+ 		addr = CHGR_JEITA_THRESHOLD_BASE_REG(JEITA_SOFT);
+ 		rc = smblib_batch_read(chg, addr, buff, 2);
+@@ -8111,8 +8141,6 @@ static void jeita_update_work(struct work_struct *work)
+ 			chg->jeita_soft_thlds[1] + SOFT_JEITA_HYSTERESIS_OFFSET;
+ 	}
+ 
+-	chg->jeita_soft_fcc[0] = chg->jeita_soft_fcc[1] = -EINVAL;
+-	chg->jeita_soft_fv[0] = chg->jeita_soft_fv[1] = -EINVAL;
+ 	max_fcc_ma = max_fv_uv = -EINVAL;
+ 
+ 	of_property_read_u32(pnode, "qcom,fastchg-current-ma", &max_fcc_ma);
+@@ -8609,6 +8637,13 @@ int smblib_init(struct smb_charger *chg)
+ 	mutex_init(&chg->dcin_aicl_lock);
+ 	mutex_init(&chg->dpdm_lock);
+ 	spin_lock_init(&chg->typec_pr_lock);
++	chg->jeita_soft_fcc[0] = chg->jeita_soft_fcc[1] = -EINVAL;
++	chg->jeita_soft_fv[0] = chg->jeita_soft_fv[1] = -EINVAL;
++	INIT_WORK(&chg->bms_update_work, bms_update_work);
++	INIT_WORK(&chg->jeita_update_work, jeita_update_work);
++	INIT_WORK(&chg->pl_update_work, pl_update_work);
++	INIT_WORK(&chg->dcin_aicl_work, dcin_aicl_work);
++	INIT_WORK(&chg->cp_status_change_work, smblib_cp_status_change_work);
+ 	INIT_DELAYED_WORK(&chg->clear_hdc_work, clear_hdc_work);
+ 	INIT_DELAYED_WORK(&chg->icl_change_work, smblib_icl_change_work);
+ 	INIT_DELAYED_WORK(&chg->pl_enable_work, smblib_pl_enable_work);
+@@ -8775,6 +8810,8 @@ int smblib_deinit(struct smb_charger *chg)
+ {
+ 	switch (chg->mode) {
+ 	case PARALLEL_MASTER:
++		/* Stop notifier producers before draining their work. */
++		power_supply_unreg_notifier(&chg->nb);
+ 		if (chg->uusb_moisture_protection_enabled) {
+ 			alarm_cancel(&chg->moisture_protection_alarm);
+ 			cancel_work_sync(&chg->moisture_protection_work);
+@@ -8814,10 +8851,9 @@ int smblib_deinit(struct smb_charger *chg)
+ 				cancel_delayed_work_sync(&chg->xiaomi_sdm439_cool_limit_work);
+ 		}
+ #endif
+-		power_supply_unreg_notifier(&chg->nb);
+-		smblib_destroy_votables(chg);
+ 		qcom_step_chg_deinit();
+ 		qcom_batt_deinit();
++		smblib_destroy_votables(chg);
+ 		break;
+ 	case PARALLEL_SLAVE:
+ 		break;
+diff --git a/drivers/power/supply/qcom/step-chg-jeita.c b/drivers/power/supply/qcom/step-chg-jeita.c
+index 369fc6601..3cb2e2cc6 100644
+--- a/drivers/power/supply/qcom/step-chg-jeita.c
++++ b/drivers/power/supply/qcom/step-chg-jeita.c
+@@ -1049,9 +1049,9 @@ void qcom_step_chg_deinit(void)
+ 	if (!chip)
+ 		return;
+ 
++	power_supply_unreg_notifier(&chip->nb);
+ 	cancel_delayed_work_sync(&chip->status_change_work);
+ 	cancel_delayed_work_sync(&chip->get_config_work);
+-	power_supply_unreg_notifier(&chip->nb);
+ 	wakeup_source_unregister(chip->step_chg_ws);
+ 	the_chip = NULL;
+ }
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index 2f2b0e17c..7ead7a8d2 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -108,6 +108,16 @@ static struct bpf_map *find_and_alloc_map(union bpf_attr *attr)
+ 	struct bpf_map *map;
+ 	int err;
+ 
++	/*
++	 * The mmap backports require the upstream PageKmemcg flag relocation.
++	 * This tree still stores PG_kmemcg in _mapcount, so mapping accounted
++	 * pages corrupts rmap bookkeeping. Advertise these features as unsupported
++	 * until the MM prerequisite is ported; ordinary maps remain available.
++	 */
++	if ((attr->map_flags & BPF_F_MMAPABLE) ||
++	    type == BPF_MAP_TYPE_RINGBUF)
++		return ERR_PTR(-EINVAL);
++
+ 	if (type >= ARRAY_SIZE(bpf_map_types))
+ 		return ERR_PTR(-EINVAL);
+ 	type = array_index_nospec(type, ARRAY_SIZE(bpf_map_types));
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 42488352e..56d6758e0 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -2514,105 +2514,12 @@ SYSCALL_DEFINE5(clone, unsigned long, clone_flags, unsigned long, newsp,
+ }
+ #endif
+ 
+-#ifdef __ARCH_WANT_SYS_CLONE3
+-noinline static int copy_clone_args_from_user(struct kernel_clone_args *kargs,
+-					      struct clone_args __user *uargs,
+-					      size_t size)
+-{
+-	struct clone_args args;
+-	pid_t *kset_tid = kargs->set_tid;
+-
+-	if (unlikely(size > PAGE_SIZE))
+-		return -E2BIG;
+-
+-	if (unlikely(size < sizeof(struct clone_args)))
+-		return -EINVAL;
+-
+-	if (unlikely(!access_ok(VERIFY_READ, uargs, size)))
+-		return -EFAULT;
+-
+-	if (unlikely(args.set_tid_size > MAX_PID_NS_LEVEL))
+-		return -EINVAL;
+-
+-	if (unlikely(!args.set_tid && args.set_tid_size > 0))
+-		return -EINVAL;
+-
+-	if (unlikely(args.set_tid && args.set_tid_size == 0))
+-		return -EINVAL;
+-
+-	/*
+-	 * Verify that higher 32bits of exit_signal are unset and that
+-	 * it is a valid signal
+-	 */
+-	if (unlikely((args.exit_signal & ~((u64)CSIGNAL)) ||
+-		     !valid_signal(args.exit_signal)))
+-		return -EINVAL;
+-
+-	*kargs = (struct kernel_clone_args){
+-		.flags		= args.flags,
+-		.pidfd		= u64_to_user_ptr(args.pidfd),
+-		.child_tid	= u64_to_user_ptr(args.child_tid),
+-		.parent_tid	= u64_to_user_ptr(args.parent_tid),
+-		.exit_signal	= args.exit_signal,
+-		.stack		= args.stack,
+-		.stack_size	= args.stack_size,
+-		.tls		= args.tls,
+-		.set_tid_size	= args.set_tid_size,
+-	};
+-
+-	if (args.set_tid &&
+-		copy_from_user(kset_tid, u64_to_user_ptr(args.set_tid),
+-			(kargs->set_tid_size * sizeof(pid_t))))
+-		return -EFAULT;
+-
+-	kargs->set_tid = kset_tid;
+-
+-	return 0;
+-}
+-
+-static bool clone3_args_valid(const struct kernel_clone_args *kargs)
+-{
+-	/* Verify that no unknown flags are passed along. */
+-	if (kargs->flags & ~(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND))
+-		return false;
+-
+-	/*
+-	 * - make the CLONE_DETACHED bit reuseable for clone3
+-	 * - make the CSIGNAL bits reuseable for clone3
+-	 */
+-	if (kargs->flags & (CLONE_DETACHED | CSIGNAL))
+-		return false;
+-
+-	if ((kargs->flags & (CLONE_SIGHAND | CLONE_CLEAR_SIGHAND)) ==
+-	    (CLONE_SIGHAND | CLONE_CLEAR_SIGHAND))
+-		return false;
+-
+-	if ((kargs->flags & (CLONE_THREAD | CLONE_PARENT)) &&
+-	    kargs->exit_signal)
+-		return false;
+-
+-	return true;
+-}
+-
+-SYSCALL_DEFINE2(clone3, struct clone_args __user *, uargs, size_t, size)
+-{
+-	int err;
+-
+-	struct kernel_clone_args kargs;
+-	pid_t set_tid[MAX_PID_NS_LEVEL];
+-
+-	kargs.set_tid = set_tid;
+-
+-	err = copy_clone_args_from_user(&kargs, uargs, size);
+-	if (err)
+-		return err;
+-
+-	if (!clone3_args_valid(&kargs))
+-		return -EINVAL;
+-
+-	return _do_fork(&kargs);
+-}
+-#endif
++/*
++ * Keep clone3 unimplemented in this 4.19 port.  The partial backport read
++ * clone_args without copying them from userspace and the arm64 legacy
++ * copy_thread path does not consume clone3 TLS/stack arguments correctly.
++ * kernel/sys_ni.c supplies ENOSYS so libc uses the supported clone ABI.
++ */
+ 
+ void walk_process_tree(struct task_struct *top, proc_visitor visitor, void *data)
+ {
+diff --git a/net/ipv4/fib_frontend.c b/net/ipv4/fib_frontend.c
+index 6950b55df..b0012f3d6 100644
+--- a/net/ipv4/fib_frontend.c
++++ b/net/ipv4/fib_frontend.c
+@@ -755,8 +755,9 @@ static int rtm_to_fib_config(struct net *net, struct sk_buff *skb,
+ 			break;
+ 		case RTA_GATEWAY:
+ 			has_gw = true;
+-			cfg->fc_gw_family = AF_INET;
+ 			cfg->fc_gw4 = nla_get_be32(attr);
++			if (cfg->fc_gw4)
++				cfg->fc_gw_family = AF_INET;
+ 			break;
+ 		case RTA_VIA:
+ 			has_via = true;
+diff --git a/net/ipv4/fib_semantics.c b/net/ipv4/fib_semantics.c
+index 6db883e95..682455e06 100644
+--- a/net/ipv4/fib_semantics.c
++++ b/net/ipv4/fib_semantics.c
+@@ -659,8 +659,9 @@ static int fib_get_nhs(struct fib_info *fi, struct rtnexthop *rtnh,
+ 				return -EINVAL;
+ 			}
+ 			if (nla) {
+-				fib_cfg.fc_gw_family = AF_INET;
+ 				fib_cfg.fc_gw4 = nla_get_in_addr(nla);
++				if (fib_cfg.fc_gw4)
++					fib_cfg.fc_gw_family = AF_INET;
+ 			} else if (nlav) {
+ 				ret = fib_gw_from_via(&fib_cfg, nlav, extack);
+ 				if (ret)

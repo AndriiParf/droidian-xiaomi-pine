@@ -1,0 +1,70 @@
+#!/pinebin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# First GNU/Linux boot from the external SD card. Internal storage stays unmounted.
+export PATH=/pinebin
+BB=/pinebin/busybox
+umask 022
+
+rescue() {
+    # Restore mounts if switching root failed part way through.
+    mount --move /newroot/dev /dev 2>/dev/null || true
+    mount --move /newroot/proc /proc 2>/dev/null || true
+    mount --move /newroot/sys /sys 2>/dev/null || true
+    mount --move /newroot/config /config 2>/dev/null || true
+    [ ! -e /config/usb_gadget/pine/UDC ] || printf '\n' > /config/usb_gadget/pine/UDC
+    umount /newroot 2>/dev/null || true
+    echo "pine: $*; power off and check the external SD card" >&2
+    [ ! -c /dev/kmsg ] || echo "pine: $*" >/dev/kmsg
+    "$BB" poweroff -f
+    while :; do sleep 60; done
+}
+
+mkdir -p /proc /sys /dev /newroot /config /tmp
+mount -t proc proc /proc || rescue "proc mount failed"
+mount -t sysfs sysfs /sys || rescue "sysfs mount failed"
+mount -t devtmpfs devtmpfs /dev || rescue "devtmpfs mount failed"
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts || rescue "devpts mount failed"
+. /pine-root-guard.sh
+wanted=$(pine_root_uuid "$(cat /proc/cmdline)") || rescue 'missing or ambiguous pine.root UUID'
+
+# Qualcomm deliberately postpones registration of non-boot SD controllers.
+[ ! -w /sys/kernel/sdhci_msm/add_host ] || printf 1 > /sys/kernel/sdhci_msm/add_host
+count=0
+while [ ! -b /dev/mmcblk1p1 ] && [ "$count" -lt 30 ]; do
+    sleep 1
+    count=$((count + 1))
+done
+[ -b /dev/mmcblk1p1 ] || rescue 'external SD partition absent'
+kind=$(cat /sys/block/mmcblk1/device/type) || rescue "cannot identify SD card"
+actual=$(dd if=/dev/mmcblk1p1 bs=1 skip=1128 count=16 2>/dev/null | od -An -tx1 | tr -d ' \n')
+pine_root_matches /dev/mmcblk1p1 "$kind" "$wanted" "$actual" || rescue 'external SD identity mismatch'
+mount -t ext4 -o rw,noatime /dev/mmcblk1p1 /newroot || rescue 'cannot mount SD rootfs'
+[ -x /newroot/sbin/init ] || rescue 'SD has no init'
+
+# Dedicated USB Ethernet link; NetworkManager in the rootfs leaves usb0 alone.
+mount -t configfs none /config || rescue 'configfs mount failed'
+G=/config/usb_gadget/pine
+mkdir -p "$G"
+printf 0x18d1 > "$G/idVendor"
+printf 0x4ee3 > "$G/idProduct"
+mkdir -p "$G/strings/0x409"
+printf %s "$wanted" > "$G/strings/0x409/serialnumber"
+printf Xiaomi > "$G/strings/0x409/manufacturer"
+printf Pine-Linux-server > "$G/strings/0x409/product"
+mkdir -p "$G/functions/rndis.usb0"
+printf 02:7a:00:00:00:02 > "$G/functions/rndis.usb0/dev_addr"
+printf 02:7a:00:00:00:01 > "$G/functions/rndis.usb0/host_addr"
+mkdir -p "$G/configs/c.1/strings/0x409"
+printf RNDIS > "$G/configs/c.1/strings/0x409/configuration"
+ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
+printf msm_hsusb > "$G/UDC"
+ip link set usb0 up || rescue 'USB Ethernet absent'
+ip addr add 192.168.77.2/24 dev usb0 || rescue 'USB address failed'
+
+mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/config
+mount --move /dev /newroot/dev || rescue 'move dev failed'
+mount --move /proc /newroot/proc || rescue 'move proc failed'
+mount --move /sys /newroot/sys || rescue 'move sys failed'
+mount --move /config /newroot/config || rescue 'move config failed'
+exec "$BB" switch_root /newroot /sbin/init
